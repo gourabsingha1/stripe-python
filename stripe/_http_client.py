@@ -576,6 +576,18 @@ class HTTPClient(object):
         )
 
 
+class _SessionTracker(object):
+    def __init__(self, session):
+        self.session = session
+
+    def __del__(self):
+        try:
+            if getattr(self, "session", None) is not None:
+                self.session.close()
+        except Exception:
+            pass
+
+
 class RequestsClient(HTTPClient):
     name = "requests"
 
@@ -667,9 +679,12 @@ class RequestsClient(HTTPClient):
             kwargs["stream"] = True
 
         if getattr(self._thread_local, "session", None) is None:
-            self._thread_local.session = (
-                self._session or self.requests.Session()
-            )
+            if self._session is not None:
+                self._thread_local.session = self._session
+            else:
+                session = self.requests.Session()
+                self._thread_local.session = session
+                self._thread_local.session_tracker = _SessionTracker(session)
 
         try:
             try:
@@ -763,8 +778,12 @@ class RequestsClient(HTTPClient):
         raise APIConnectionError(msg, should_retry=should_retry) from e
 
     def close(self):
+        if getattr(self._thread_local, "session_tracker", None) is not None:
+            self._thread_local.session_tracker.session = None
+            self._thread_local.session_tracker = None
         if getattr(self._thread_local, "session", None) is not None:
             self._thread_local.session.close()
+            self._thread_local.session = None
 
 
 class UrlFetchClient(HTTPClient):

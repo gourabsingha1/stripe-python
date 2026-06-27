@@ -188,8 +188,8 @@ class TestRetrySleepTimeDefaultHttpClient:
     def test_randomness_added(self):
         client = _http_client.new_default_http_client()
         random_value = 0.8
-        client._add_jitter_time = (
-            lambda sleep_seconds: sleep_seconds * random_value
+        client._add_jitter_time = lambda sleep_seconds: (
+            sleep_seconds * random_value
         )
         base_value = _http_client.HTTPClient.INITIAL_DELAY * random_value
 
@@ -393,8 +393,8 @@ class ClientTestBase:
                 **kwargs,
             )
             # speed up all retries
-            client._sleep_time_seconds = (
-                lambda num_retries, response=None: 0.0001
+            client._sleep_time_seconds = lambda num_retries, response=None: (
+                0.0001
             )
             return client
 
@@ -710,6 +710,45 @@ class TestRequestsClient(ClientTestBase):
         make_streamed_request("GET", self.valid_url, {}, None)
 
         check_call(None, "GET", self.valid_url, None, {}, is_streaming=True)
+
+    def test_session_closed_on_gc_and_close(
+        self, mocked_request_lib, mock_response
+    ):
+        mock_response(mocked_request_lib, '{"foo": "baz"}', 200)
+        session_mock = mocked_request_lib.Session()
+        session_mock.close = MagicMock()
+        mocked_request_lib.Session.reset_mock()
+        mocked_request_lib.Session.return_value = session_mock
+
+        client = self.REQUEST_CLIENT(
+            _lib=mocked_request_lib,
+        )
+        client.request("GET", self.valid_url, {}, None)
+        assert getattr(client._thread_local, "session", None) is session_mock
+        assert (
+            getattr(client._thread_local, "session_tracker", None) is not None
+        )
+
+        # When client.close() is called, session should be closed and reference cleared
+        client.close()
+        session_mock.close.assert_called_once()
+        assert getattr(client._thread_local, "session", None) is None
+        assert getattr(client._thread_local, "session_tracker", None) is None
+
+        # Reset mock to test GC
+        session_mock.close.reset_mock()
+        client.request("GET", self.valid_url, {}, None)
+        tracker = getattr(client._thread_local, "session_tracker", None)
+        assert tracker is not None
+
+        # If the tracker is deleted, session.close() should be called
+        import gc
+
+        del tracker
+        # We also need to remove it from thread local so GC can collect it
+        client._thread_local.session_tracker = None
+        gc.collect()
+        session_mock.close.assert_called_once()
 
 
 class TestRequestClientRetryBehavior(TestRequestsClient):
